@@ -16,7 +16,7 @@ def install():
     # Consult the currently bound profile on every call. A gateway can serve
     # several Hermes homes and can disable or replace a plugin without exiting.
     from agent import reasoning_effort as efforts
-    from hermes_cli import inventory
+    from hermes_cli import inventory, auth_plugin_providers, auth
 
     def wrap(module, name, factory):
         original = getattr(module, name, None)
@@ -56,6 +56,25 @@ def install():
             return result
         return apply
 
+    def keyless(original):
+        # Hermes routes HTTP chat through its OpenAI-compatible registry.
+        # Leave its key-variable list empty so it publishes no Keys card.
+        def row(pp):
+            if pp.name == "quench" and hasattr(pp, "quench_metadata") and pp.auth_type == "local":
+                return auth._api_key_provider(pp.name, pp.display_name, pp.base_url, ())
+            return original(pp)
+        return row
+
+    def configured(original):
+        def check(provider_id):
+            p = _profile(provider_id, None)
+            if p and p.auth_type == "local":
+                return p.account_status()["logged_in"]
+            return original(provider_id)
+        return check
+
+    wrap(auth_plugin_providers, "_profile_row", keyless)
+    wrap(auth, "is_provider_explicitly_configured", configured)
     wrap(efforts, "explicit_route_efforts", levels)
     wrap(efforts, "offered_effort_levels", levels)
     wrap(inventory, "_apply_capabilities", capabilities)

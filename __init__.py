@@ -78,31 +78,64 @@ def catalog(force=False, timeout=2, strict=False):
 
 
 def account_status():
-    from hermes_cli.config import get_env_value
-    ready = get_env_value("QUENCH_API_KEY") == "quench-local"
+    from hermes_cli.auth import _load_auth_store
+    ready = _load_auth_store().get("providers", {}).get("quench", {}).get("local_url") == URL
     label = "Local Quench · native" if ready else "Run hermes auth add quench"
     return {"logged_in": ready, "source": "quench", "source_label": label}
+
+
+def remove_legacy_marker():
+    """Only migrate a single exact 0.2 assignment, never a real or duplicate key."""
+    from io import StringIO
+    from dotenv.parser import parse_stream
+    from hermes_cli import config
+    key = "QUENCH_API_KEY"
+    path = config.get_env_path()
+    if not path.exists() or config._env_write_blocked(key, "remove"):
+        return
+    with config._env_write_lock(path):
+        text = path.read_bytes().decode("utf-8")
+        bindings = list(parse_stream(StringIO(text)))
+        matches = [b for b in bindings if b.key == key]
+        if len(matches) != 1 or any(b.error for b in bindings):
+            return
+        old = matches[0]
+        if old.original.string.strip() != "QUENCH_API_KEY=quench-local":
+            return
+        lines = text.splitlines(keepends=True)
+        index = old.original.line - 1
+        # dotenv attaches preceding whitespace and blank lines to each binding.
+        while index < len(lines) and not lines[index].strip():
+            index += 1
+        if index >= len(lines) or lines[index].strip() != "QUENCH_API_KEY=quench-local":
+            return
+        del lines[index]
+        config._write_env_lines(path, lines, preserve_mode=True, newline="")
+    config._publish_env_value(key, None)
+    config.invalidate_env_cache()
 
 
 def auth(action, args):
     if action == "status":
         print(account_status()["source_label"])
     elif action in ("add", "refresh"):
-        from hermes_cli.config import get_env_value, save_env_value
+        from hermes_cli import auth as store
         from hermes_cli.models import cached_provider_model_ids
         from hermes_cli.config_store import ConfigStore
         config = ConfigStore.active().read("raw", on_error="raise", backup=False)
         if "quench" in (config.get("providers") or {}):
             raise ValueError("Back up and remove the named Quench endpoint first (see README)")
         found = catalog(strict=True)
-        # Hermes requires a profile-local value to list an explicitly configured
-        # API provider. Never overwrite credentials, even for a keyless server.
-        if get_env_value("QUENCH_API_KEY") not in (None, "", "quench-local"):
-            raise ValueError("QUENCH_API_KEY already configured")
-        if not account_status()["logged_in"]:
-            save_env_value("QUENCH_API_KEY", "quench-local")
-        if not account_status()["logged_in"]:
-            raise ValueError("Could not register local Quench in the Hermes profile")
+        with store._auth_store_lock():
+            data = store._load_auth_store()
+            state = data.get("providers", {}).get("quench")
+            if state is None:
+                store._store_provider_state(data, "quench", {"local_url": URL}, set_active=False)
+                store._save_auth_store(data)
+            elif state.get("local_url") != URL:
+                raise ValueError("Different Quench registration already present")
+        if action == "add":
+            remove_legacy_marker()
         cached_provider_model_ids("quench", force_refresh=True)
         print(f"Quench · {len(found)} native chat models at {URL}")
     else:
@@ -125,7 +158,22 @@ if __package__:
 
     class Quench(ProviderProfile):
         def resolve_api_key_secret(self):
-            return ("quench-local", "quench:local")
+            from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+            return (NO_KEY_PLACEHOLDER if account_status()["logged_in"] else "", "local")
+
+        def create_client(self, **kwargs):
+            from openai import OpenAI
+
+            class LocalClient(OpenAI):
+                def _validate_headers(self, headers, custom_headers):
+                    # A keyless request is valid only on the local route.
+                    if any(k.lower() == "authorization" for k in headers):
+                        raise ValueError("Quench does not accept credentials")
+
+            if str(kwargs.get("base_url") or URL).rstrip("/") != URL:
+                raise ValueError("Only the local Quench endpoint is supported")
+            kwargs.update(api_key="", base_url=URL, _enforce_credentials=False)
+            return LocalClient(**kwargs)
 
         def fetch_models(self, *, api_key=None, base_url=None, timeout=8.0):
             if base_url and base_url.rstrip("/") != URL:
@@ -178,7 +226,7 @@ if __package__:
     register_provider(Quench(
         aliases=("custom:quench",), catalog_aliases=True,
         name="quench", display_name="Quench", description="Local Quench chat models",
-        base_url=URL, env_vars=("QUENCH_API_KEY",), ambient_credentials=True,
+        base_url=URL, auth_type="local", strict_client=True, ambient_credentials=True,
         picker_catalog=lambda force_refresh=False: list(catalog(force_refresh)) or None,
         account_card={"name": "Quench", "flow": "external",
                       "docs_url": "https://github.com/DeeStiz/hermes-quench"},

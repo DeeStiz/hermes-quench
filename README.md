@@ -14,7 +14,11 @@ hermes auth status quench
 
 Open **Providers → Quench** and select a model in the chat picker. Refresh the picker if the cache is still warming. Restart clients that were running during installation when idle. Your default model stays unchanged.
 
-Hermes requires a profile credential to show an API provider as explicitly configured. Setup writes `QUENCH_API_KEY=quench-local` to the profile's .env as a nonsecret marker. It creates no custom endpoint. Connected means configured. Catalog requests are unauthenticated, use no proxy, follow no redirects and never load a model. Do not use this plugin with remote endpoints or actual keys.
+Hermes registers the local server URL in this profile's auth store without selecting a new default or storing any key. Connected means configured. The plugin exposes one native account card. Catalog requests use no proxy, follow no redirects and never load a model. Use only the default loopback endpoint.
+
+## Upgrade from 0.2
+
+Run `hermes plugins update hermes-quench` followed by `hermes auth add quench`. Setup removes the old generated `QUENCH_API_KEY=quench-local` assignment only if it is unambiguous. It preserves other values and duplicate declarations for manual review. Refresh the app's Providers screen. No conversation edits are needed.
 
 ## Upgrade from 0.1
 
@@ -38,13 +42,13 @@ hermes plugins enable quench-sync
 
 ## Compatibility
 
-Tested with Hermes Agent revision `a6a705983d`. Hermes exposes the external account card through `/api/providers/oauth`. Its picker and CLI bypass the provider's supported-effort hook. The plugin wraps the in-memory menu and inventory functions in `menus.py` to supply exact Quench levels and disable flags. It resolves the active profile on each call. No Hermes source files are modified. These internal APIs may change with Hermes updates. Check `/api/model/options` after upgrading.
+Tested with Hermes Agent revision `a6a705983d`. Hermes exposes the external account card through `/api/providers/oauth`. Its picker and CLI bypass the provider's supported-effort hook. The plugin adapts the in-memory provider registry, explicit configuration check and menu functions in `menus.py` to supply exact Quench levels and disable flags. It resolves the active profile on each call. Hermes internally requires its standard no-key signal for session readiness. The local OpenAI client uses an empty key and rejects Authorization headers. No Hermes source files are modified. These internal APIs may change with Hermes updates. Check `/api/model/options` after upgrading.
 
 Unsupported efforts fall back to the model default. Fixed reasoning models send no effort. The picker reports served context instead of the architecture maximum.
 
 ## Remove or test
 
-Disable `quench-sync` if enabled and unlink only the symlink you created. Run `hermes plugins uninstall hermes-quench` and remove the `QUENCH_API_KEY=quench-local` marker from the profile's .env. Restart long-running clients.
+Disable `quench-sync` if enabled and unlink only the symlink you created. Run `hermes auth logout quench` and `hermes plugins uninstall hermes-quench`. Restart long-running clients.
 
 Run `python3.15 test_provider.py` for offline tests. For integration checks, compare a disposable profile's picker against the LLM chat rows from `/v1/models`.
 
