@@ -1,6 +1,6 @@
 name: hermes-quench
 kind: model-provider
-version: 0.2.0
+version: 0.3.0
 description: Local Quench chat models, context windows and reasoning levels for Hermes Agent.
 author: DeeStiz
 homepage: https://github.com/DeeStiz/hermes-quench

@@ -18,7 +18,10 @@ menus = SimpleNamespace(explicit_route_efforts=lambda *a: ("legacy",),
 inventory = SimpleNamespace(_apply_capabilities=lambda rows: None)
 modules = {"providers": registry, "providers.base": Mock(ProviderProfile=Profile),
            "agent": SimpleNamespace(reasoning_effort=menus),
-           "hermes_cli": SimpleNamespace(inventory=inventory), "quench_test": plugin}
+           "hermes_cli": SimpleNamespace(inventory=inventory,
+               auth_plugin_providers=SimpleNamespace(_profile_row=lambda pp: "other"),
+               auth=SimpleNamespace(_api_key_provider=lambda *a: a,
+                                    is_provider_explicitly_configured=lambda p: False)), "quench_test": plugin}
 with patch.dict("sys.modules", modules):
     spec.loader.exec_module(plugin)
 provider = registry.register_provider.call_args.args[0]
@@ -101,6 +104,14 @@ class Tests(unittest.TestCase):
                 self.assertEqual(menus.offered_effort_levels("quench", "test"), ())
                 self.assertEqual(provider.build_api_kwargs_extras(
                     model="test", reasoning_config={"effort": "none"}), ({}, {}))
+
+    def test_keyless_registration(self):
+        cli = modules["hermes_cli"]
+        self.assertEqual(cli.auth_plugin_providers._profile_row(provider)[-1], ())
+        self.assertEqual(cli.auth_plugin_providers._profile_row(SimpleNamespace(name="other")), "other")
+        with patch.dict("sys.modules", modules), patch.object(provider, "account_status", return_value={"logged_in": True}):
+            self.assertTrue(cli.auth.is_provider_explicitly_configured("quench"))
+            self.assertFalse(cli.auth.is_provider_explicitly_configured("other"))
 
     def test_no_redirect(self):
         with patch.object(plugin.http.client, "HTTPConnection") as client:
