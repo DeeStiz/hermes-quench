@@ -77,90 +77,46 @@ def catalog(force=False, timeout=2, strict=False):
         return _models
 
 
-def local(route):
-    return (str(route.get("base_url", "")).rstrip("/") == URL
-            and route.get("api_mode", "chat_completions") == "chat_completions")
-
-
 def account_status():
-    from hermes_cli.config_store import ConfigStore
-    config = ConfigStore.active().read("raw", on_error="raise", backup=False)
-    route = (config.get("providers") or {}).get("quench") or {}
-    count = len(route.get("models") or []) if local(route) else 0
-    label = f"Local Quench · {count} configured models" if count else "Run hermes auth add quench"
-    return {"logged_in": bool(count), "source": "quench", "source_label": label}
-
-
-def sync(*, create=False):
-    from hermes_cli.config_store import ConfigStore
-    store = ConfigStore.active()
-    version = store.cas_version()
-    config = store.read("raw", on_error="raise", backup=False)
-    route = (config.get("providers") or {}).get("quench")
-    if route is None and not create:
-        return
-    if route is not None and not local(route):
-        raise ValueError("Existing Quench endpoint differs from the local server")
-    found = catalog(strict=True)
-    patch = changes(config, route, found)
-    if patch:
-        store.patch_keys(set_keys=patch, expected_version=version)
-    return found
-
-
-def changes(config, route, found):
-    if route is None:
-        route = dict(name="Quench", base_url=URL, api_mode="chat_completions",
-                     default_model=next(iter(found)), discover_models=False)
-        patch = {"providers.quench": route}
-    else:
-        patch = {}
-        if route.get("default_model") and route["default_model"] not in found:
-            raise ValueError("Quench default model missing from catalog")
-    old = route.get("models", {})
-    overrides = (config.get("model_overrides") or {}).get("quench", {})
-    if not isinstance(old, dict) or not isinstance(overrides, dict):
-        raise ValueError("Manual model list, refusing to replace")
-    models = {}
-    caps = {name: dict(fields) for name, fields in overrides.items()}
-    for name, model in found.items():
-        fields = dict(old.get(name) or {})
-        fields["context_length"] = model.context
-        if model.efforts:
-            fields["reasoning_efforts"] = list(model.efforts)
-        else:
-            fields.pop("reasoning_efforts", None)
-        models[name] = fields
-        caps.setdefault(name, {}).update(context_window=model.context,
-                                         supports_reasoning=model.reasoning)
-    for name in old.keys() - found.keys():
-        if set(old[name] or {}) - {"context_length", "reasoning_efforts"}:
-            models[name] = old[name]
-        elif name in caps:
-            for key in ("context_window", "supports_reasoning"):
-                caps[name].pop(key, None)
-            if not caps[name]:
-                del caps[name]
-    if "providers.quench" in patch:
-        route["models"] = models
-    elif models != old:
-        patch["providers.quench.models"] = models
-    if caps != overrides:
-        patch["model_overrides.quench"] = caps
-    if route.get("discover_models") is not False:
-        patch["providers.quench.discover_models"] = False
-    return patch
+    from hermes_cli.config import get_env_value
+    ready = get_env_value("QUENCH_API_KEY") == "quench-local"
+    label = "Local Quench · native" if ready else "Run hermes auth add quench"
+    return {"logged_in": ready, "source": "quench", "source_label": label}
 
 
 def auth(action, args):
     if action == "status":
         print(account_status()["source_label"])
     elif action in ("add", "refresh"):
-        found = sync(create=True)
-        print(f"Quench · {len(found)} chat models at {URL}")
+        from hermes_cli.config import get_env_value, save_env_value
+        from hermes_cli.models import cached_provider_model_ids
+        from hermes_cli.config_store import ConfigStore
+        config = ConfigStore.active().read("raw", on_error="raise", backup=False)
+        if "quench" in (config.get("providers") or {}):
+            raise ValueError("Back up and remove the named Quench endpoint first (see README)")
+        found = catalog(strict=True)
+        # Hermes requires a profile-local value to list an explicitly configured
+        # API provider. Never overwrite credentials, even for a keyless server.
+        if get_env_value("QUENCH_API_KEY") not in (None, "", "quench-local"):
+            raise ValueError("QUENCH_API_KEY already configured")
+        if not account_status()["logged_in"]:
+            save_env_value("QUENCH_API_KEY", "quench-local")
+        if not account_status()["logged_in"]:
+            raise ValueError("Could not register local Quench in the Hermes profile")
+        cached_provider_model_ids("quench", force_refresh=True)
+        print(f"Quench · {len(found)} native chat models at {URL}")
     else:
         return False
     return True
+
+
+class Capabilities(dict):
+    """Hermes looks up profile.model_capabilities.get(model) on demand."""
+    def get(self, model, default=None):
+        row = catalog().get(model)
+        if row is None:
+            return default
+        return {"context_window": row.context, "supports_reasoning": row.reasoning}
 
 
 if __package__:
@@ -212,13 +168,21 @@ if __package__:
             return {}, {"reasoning_effort": effort}
 
         def sync_catalog(self):
-            return sync()
+            if account_status()["logged_in"]:
+                from hermes_cli.models import cached_provider_model_ids
+                cached_provider_model_ids("quench", force_refresh=True)
+
+        def quench_metadata(self, model):
+            return catalog().get(model)
 
     register_provider(Quench(
+        aliases=("custom:quench",), catalog_aliases=True,
         name="quench", display_name="Quench", description="Local Quench chat models",
         base_url=URL, env_vars=("QUENCH_API_KEY",), ambient_credentials=True,
         picker_catalog=lambda force_refresh=False: list(catalog(force_refresh)) or None,
         account_card={"name": "Quench", "flow": "external",
                       "docs_url": "https://github.com/DeeStiz/hermes-quench"},
-        account_status=account_status, auth_handler=auth,
+        model_capabilities=Capabilities(), account_status=account_status, auth_handler=auth,
     ))
+    from .menus import install
+    install()

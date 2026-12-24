@@ -1,4 +1,4 @@
-"""Optional refresh hooks for the Hermes mobile picker snapshot."""
+"""Optional refresh hooks for the Hermes native model cache."""
 import logging
 import threading
 import time
@@ -17,7 +17,7 @@ def refresh(**kwargs):
             return
         _next = time.monotonic() + 30
         profile = get_provider_profile("quench")
-        if profile is not None:
+        if hasattr(profile, "sync_catalog"):
             profile.sync_catalog()
     except Exception as exc:
         logging.getLogger(__name__).warning("Quench refresh skipped (%s)", type(exc).__name__)

@@ -1,5 +1,6 @@
 import importlib.util
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -12,9 +13,18 @@ class Profile:
 registry = Mock()
 spec = importlib.util.spec_from_file_location("quench_test", Path(__file__).with_name("__init__.py"))
 plugin = importlib.util.module_from_spec(spec)
-with patch.dict("sys.modules", {"providers": registry, "providers.base": Mock(ProviderProfile=Profile)}):
+menus = SimpleNamespace(explicit_route_efforts=lambda *a: ("legacy",),
+                        offered_effort_levels=lambda *a: ("legacy",))
+inventory = SimpleNamespace(_apply_capabilities=lambda rows: None)
+modules = {"providers": registry, "providers.base": Mock(ProviderProfile=Profile),
+           "agent": SimpleNamespace(reasoning_effort=menus),
+           "hermes_cli": SimpleNamespace(inventory=inventory), "quench_test": plugin}
+with patch.dict("sys.modules", modules):
     spec.loader.exec_module(plugin)
 provider = registry.register_provider.call_args.args[0]
+
+
+registry.get_provider_profile.return_value = provider
 
 
 def row():
@@ -66,16 +76,31 @@ class Tests(unittest.TestCase):
                 plugin.catalog(strict=True)
             self.assertEqual(fetch.call_count, 3)
 
-    def test_snapshot(self):
-        patch_data = plugin.changes({}, None, self.data)
-        route = patch_data["providers.quench"]
-        caps = patch_data["model_overrides.quench"]
-        caps["test"]["supports_vision"] = False
-        cfg = {"model_overrides": {"quench": caps}}
-        self.assertEqual(plugin.changes(cfg, route, self.data), {})
-        self.assertFalse(plugin.local({"base_url": "https://example.org"}))
-        with self.assertRaises(ValueError):
-            plugin.changes(cfg, dict(route, default_model="missing"), self.data)
+    def test_native_menus(self):
+        with patch.dict("sys.modules", modules), patch.object(plugin, "fetch", return_value=self.data):
+            for menu in (menus.explicit_route_efforts, menus.offered_effort_levels):
+                for slug in ("quench", "custom:quench"):
+                    self.assertEqual(menu(slug, "test"), ("low", "high"))
+                self.assertEqual(menu("other", "test"), ("legacy",))
+                self.assertEqual(menu("quench", "test", "https://example.org"), ("legacy",))
+            self.assertEqual(provider.model_capabilities.get("test")["context_window"], 131072)
+            self.assertIn("custom:quench", provider.aliases)
+            rows = [{"slug": slug, "capabilities": {"test": {}}} for slug in ("quench", "other")]
+            inventory._apply_capabilities(rows)
+            cap = rows[0]["capabilities"]["test"]
+            self.assertFalse(cap["can_disable_reasoning"])
+            self.assertEqual(cap["reasoning_efforts"], ["low", "high"])
+            self.assertEqual(rows[1]["capabilities"]["test"], {})
+
+    def test_fixed_reasoning(self):
+        for kind in ("never", "always"):
+            item = row()
+            item["quench"]["thinking"].update(kind=kind, efforts=[], default=None)
+            provider.invalidate_catalog_cache()
+            with patch.dict("sys.modules", modules), patch.object(plugin, "fetch", return_value=plugin.parse([item])):
+                self.assertEqual(menus.offered_effort_levels("quench", "test"), ())
+                self.assertEqual(provider.build_api_kwargs_extras(
+                    model="test", reasoning_config={"effort": "none"}), ({}, {}))
 
     def test_no_redirect(self):
         with patch.object(plugin.http.client, "HTTPConnection") as client:
