@@ -1,10 +1,10 @@
 # hermes-quench
 
-Use [Quench](https://github.com/DeeStiz/quench) with Hermes Agent on the same Mac. The provider reads the local server's chat catalog, served context lengths and per-model reasoning settings. No extra Python packages, cloud account or API key required.
+Use [Quench](https://github.com/DeeStiz/quench) as a native Hermes Agent provider on the same Mac. It discovers chat models, served context lengths and supported reasoning levels at the default keyless loopback endpoint `http://127.0.0.1:8090/v1`.
 
 ## Install
 
-Start Quench on its default local endpoint `http://127.0.0.1:8090/v1`. Run these commands on the Hermes host in the profile your phone uses.
+Run Quench first. On the Hermes host, use the same profile as your phone.
 
 ```sh
 hermes plugins install DeeStiz/hermes-quench --enable
@@ -12,17 +12,23 @@ hermes auth add quench
 hermes auth status quench
 ```
 
-Restart long-running Hermes clients when idle. Open **Providers → Quench** to check configuration, then choose **Quench** in the chat model picker. This does not switch your current model. If your app caches the list, reconnect and refresh the model picker.
+Open **Providers → Quench** and select a model in the chat picker. Refresh the picker if the cache is still warming. Restart clients that were running during installation when idle. Your default model stays unchanged.
 
-Tested against Hermes Agent revision `a6a705983d`. Requires flat user `model-provider` discovery, ProviderProfile account cards and ConfigStore. Only the default keyless loopback server is supported. Leave `QUENCH_API_KEY` unset. The native client uses a nonsecret placeholder. Catalog requests send no credentials, follow no redirects and never load a model.
+Hermes requires a profile credential to show an API provider as explicitly configured. Setup writes `QUENCH_API_KEY=quench-local` to the profile's .env as a nonsecret marker. It creates no custom endpoint. Connected means configured. Catalog requests are unauthenticated, use no proxy, follow no redirects and never load a model. Do not use this plugin with remote endpoints or actual keys.
 
-## Discovery and automatic refresh
+## Upgrade from 0.1
 
-The native `quench` profile registers at import and fetches the catalog on demand. It caches results in memory for 30 seconds. A failed read keeps the last successful catalog and retries after five seconds. Hermes can cache picker results separately.
+Back up the profile's config.yaml and .env. If you have a custom Quench route, check it points to the default local URL. Keep any manual overrides you need under `model_overrides.quench`. Remove the old generated context and reasoning overrides so the live catalog can supply them.
 
-`hermes auth add quench` installs a picker snapshot for clients that read per-model metadata from configuration. `hermes auth refresh quench` updates it. Both require a successful live read. The snapshot uses Hermes' named chat-completions route, which takes precedence over native transport hooks. Existing `custom:quench` aliases keep working. For native transport alone, skip the auth commands and explicitly select provider `quench` and a model ID. Without a snapshot the account card will show setup instructions and some clients may omit the picker entry.
+1. Disable any old standalone `quench-catalog` writer. Run `hermes plugins update hermes-quench`.
+2. Remove the named `providers.quench` endpoint and any equivalent legacy custom entry. For saved model aliases, keep the model ID, use `provider: quench`, and remove the old URL and placeholder key.
+3. Run `hermes auth add quench`. Confirm the account and picker before starting a new turn.
 
-For automatic snapshot updates install the included optional hook once after setup. Skip this if you already run a catalog sync hook.
+The native profile accepts the old `custom:quench` spelling so saved sessions can resume without editing history. A configured endpoint can still shadow native routing. Setup refuses a remaining `providers.quench` entry.
+
+## Catalog updates
+
+The native profile checks the catalog on demand with a 30-second in-memory cache. A failed read keeps the last good result in that process and retries after five seconds. Hermes separately caches model IDs. Run `hermes auth refresh quench` to refresh them immediately. For automatic session-open and hourly idle refresh, enable the optional cache hook once.
 
 ```sh
 cd "${HERMES_HOME:-$HOME/.hermes}/plugins"
@@ -30,22 +36,16 @@ ln -s hermes-quench/quench-sync quench-sync
 hermes plugins enable quench-sync
 ```
 
-The hook checks on session open (at most once per 30 seconds per process) and hourly when the gateway is idle. It only updates an existing local route. Restart the gateway when idle after enabling hooks. Manual refresh works without a gateway.
+## Compatibility
 
-## What changes
+Tested with Hermes Agent revision `a6a705983d`. Hermes exposes the external account card through `/api/providers/oauth`. Its picker and CLI bypass the provider's supported-effort hook. The plugin wraps the in-memory menu and inventory functions in `menus.py` to supply exact Quench levels and disable flags. It resolves the active profile on each call. No Hermes source files are modified. These internal APIs may change with Hermes updates. Check `/api/model/options` after upgrading.
 
-Back up your profile's config.yaml before adopting an existing local route. Setup manages these fields in that profile.
-
-- `providers.quench.models` lists chat models with served `context_length` and `reasoning_efforts`. The first returned model becomes the route default on creation. A missing existing default blocks refresh. Entries absent from the server are removed unless they have additional model settings.
-- `providers.quench.discover_models` is false so generic discovery cannot reintroduce non-chat lanes.
-- `model_overrides.quench` records context and reasoning support. Other fields such as vision overrides survive. Concurrent config edits cause a version conflict instead of a blind overwrite.
-
-The mobile Providers screen uses `/api/providers/oauth`. Hermes exposes the plugin there through an external account card. Connected means the local catalog is configured. It is not a server health check. The chat picker uses `/api/model/options`. Some Hermes versions insert **none** even for models that require reasoning. The native request hook substitutes the server default for unsupported levels. On named routes choose an advertised level. Models with fixed reasoning have no selectable levels.
+Unsupported efforts fall back to the model default. Fixed reasoning models send no effort. The picker reports served context instead of the architecture maximum.
 
 ## Remove or test
 
-Disable `quench-sync` first if enabled, unlink only the symlink you created, then run `hermes plugins uninstall hermes-quench`. Restore your previous configuration or remove the generated route and overrides if no longer needed. Plugin removal leaves user configuration intact.
+Disable `quench-sync` if enabled and unlink only the symlink you created. Run `hermes plugins uninstall hermes-quench` and remove the `QUENCH_API_KEY=quench-local` marker from the profile's .env. Restart long-running clients.
 
-Run `python3.15 test_provider.py` for offline tests. To check integration, use a disposable Hermes profile with the install commands above and compare the picker against `/v1/models` filtered to the LLM lane with chat capability.
+Run `python3.15 test_provider.py` for offline tests. For integration checks, compare a disposable profile's picker against the LLM chat rows from `/v1/models`.
 
 Apache-2.0. Independent community plugin.

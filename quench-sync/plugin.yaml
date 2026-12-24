@@ -1,5 +1,5 @@
 name: quench-sync
 kind: standalone
-version: 0.1.0
-description: Refresh the Quench picker snapshot at session open and during gateway idle time.
+version: 0.2.0
+description: Refresh the native Quench model cache on session open and when idle.
 provides_hooks: [on_session_open]
