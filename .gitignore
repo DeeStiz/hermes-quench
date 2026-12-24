@@ -1,0 +1,4 @@
+build/
+.test-home*/
+__pycache__/
+*.py[cod]
