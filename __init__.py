@@ -7,6 +7,7 @@ import time
 from typing import NamedTuple
 
 URL = "http://127.0.0.1:8090/v1"
+MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./:+@-]{0,255}")
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
@@ -27,7 +28,7 @@ def parse(rows):
         name, length = row["id"], row["context_length"]
         t = info["thinking"]
         levels, default, kind = t["efforts"], t["default"], t["kind"]
-        if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+@-]{0,255}", name)
+        if (not MODEL_ID.fullmatch(name)
                 or name in found or type(length) is not int or not 0 < length <= 16_777_216
                 or kind not in ("levels", "switch", "never", "always")
                 or not isinstance(levels, list) or not set(levels).issubset(LEVELS)
@@ -58,6 +59,40 @@ def fetch(timeout):
         conn.close()
 
 
+def load_fallback(path):
+    """Only local chat IDs, independent of changes to other providers' credentials."""
+    try:
+        with path.open("rb") as f:
+            raw = f.read(2_000_001)
+        if len(raw) <= 2_000_000:
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("url") == URL:
+                ids = data.get("models")
+                if (isinstance(ids, list) and all(isinstance(m, str) and MODEL_ID.fullmatch(m) for m in ids)
+                        and len(ids) == len(set(ids))):
+                    return tuple(ids)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return ()
+
+
+def publish_fallback(models):
+    # Hermes reads fallback_models before its background catalog refresh finishes.
+    # Publish a whole tuple so readers never see an empty or partially updated list.
+    ids = tuple(models)
+    if _provider is None or _provider.fallback_models == ids:
+        return
+    _provider.fallback_models = ids
+    try:
+        from hermes_constants import mkdir_under_hermes_home
+        from utils import atomic_json_write
+        mkdir_under_hermes_home(_snapshot.parent)
+        atomic_json_write(_snapshot, {"url": URL, "models": ids}, mode=0o600)
+    except (ImportError, OSError):
+        pass  # A read-only profile can still use this process's catalog.
+
+
+_provider = None
 _lock = threading.Lock()
 _models = {}
 _until = 0.0
@@ -75,6 +110,7 @@ def catalog(force=False, timeout=2, strict=False):
                     raise
             else:
                 _until = time.monotonic() + 30
+                publish_fallback(_models)
         return _models
 
 
@@ -154,6 +190,7 @@ class Capabilities(dict):
 
 
 if __package__:
+    from hermes_constants import get_hermes_home
     from providers import register_provider
     from providers.base import ProviderProfile
 
@@ -231,7 +268,9 @@ if __package__:
         def quench_metadata(self, model):
             return catalog().get(model)
 
-    register_provider(Quench(
+    _snapshot = get_hermes_home() / "cache" / "quench-chat-models.json"
+    _provider = Quench(
+        fallback_models=load_fallback(_snapshot),
         aliases=("custom:quench",), catalog_aliases=True,
         name="quench", display_name="Quench", description="Local Quench chat models",
         base_url=URL, auth_type="local", strict_client=True, ambient_credentials=True,
@@ -239,6 +278,7 @@ if __package__:
         account_card={"name": "Quench", "flow": "external",
                       "docs_url": "https://github.com/DeeStiz/hermes-quench"},
         model_capabilities=Capabilities(), account_status=account_status, auth_handler=auth,
-    ))
+    )
+    register_provider(_provider)
     from .menus import install
     install()
