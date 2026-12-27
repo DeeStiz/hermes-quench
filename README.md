@@ -32,6 +32,8 @@ The native profile accepts the old `custom:quench` spelling so saved sessions ca
 
 ## Tool loops and context compression
 
+For Qwen4 Low with automatic tool selection and the terminal available, the provider asks Hermes to group related read-only checks and keep the evidence needed to verify its answer. Every eight tool rounds it asks whether any material questions remain. This is advice only. It leaves the tools available, runs no commands, and keeps the saved conversation unchanged.
+
 On Low in the Hermes GUI, a silent tool run shows its activity, requested tool count and elapsed time at the first tool batch after 15 seconds. Further updates appear at tool boundaries at least 45 seconds apart. Assistant commentary resets the wait. A single long model request or tool can take longer. Updates use the interim chat display and stay out of the saved conversation and model input. Disabling interim messages also disables these updates.
 
 On Qwen4 each request has a reasoning token target. Low uses 512, High 2048 and XHigh 8192. None disables thinking. To change a target, set `QUENCH_REASONING_BUDGET_LOW`, `QUENCH_REASONING_BUDGET_HIGH` or `QUENCH_REASONING_BUDGET_XHIGH` in the Hermes process environment to an integer from 1 through 131200 or `unlimited`. An explicit request budget takes precedence. Quench can finish a verification block before closing reasoning, so the token count can exceed the target slightly. The normal completion limit still applies to the whole reply.

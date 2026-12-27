@@ -74,6 +74,46 @@ def repeated_block(messages):
     return None
 
 
+# Rebuild the same prefix on every request. Moving a hint to the end of the
+# prompt on each round would invalidate Quench's cached tool results.
+READ_PLAN = (
+    "For investigations, group independent read-only checks by question. Gather related "
+    "evidence together in one tool call when safe. Prefer a direct terminal call for "
+    "shell work. Use execute_code to aggregate several sources or compute comparisons. "
+    "Return compact labeled results with paths, numbers and errors. Reuse prior results. "
+    "Verify material claims against primary evidence, including conflicting evidence. "
+    "Keep all required checks, permissions and routing. Keep changes separate from reads."
+)
+READ_CHECK = (
+    "Check whether the evidence now answers the request. If so, report the findings "
+    "with sources, measurements and remaining uncertainties. Otherwise group the next "
+    "independent reads around specific unanswered questions. Continue required work."
+)
+
+
+def guide_reads(messages):
+    """Add advice on the wire, never between a call and its tool results."""
+    plan = {"role": "system", "content": READ_PLAN}
+    if plan in messages:
+        return messages
+    guided = []
+    started = False
+    rounds = 0
+    for i, msg in enumerate(messages):
+        role = msg.get("role")
+        if role == "user":
+            rounds = 0
+            if not started:
+                guided.append(plan)
+                started = True
+        guided.append(msg)
+        if started and role == "tool" and (i + 1 == len(messages) or messages[i + 1].get("role") != "tool"):
+            rounds += 1
+            if rounds % 8 == 0:
+                guided.append({"role": "system", "content": READ_CHECK})
+    return guided
+
+
 def guard_request(options, catalog):
     """OpenAI _prepare_options runs just before SDK extra_body merging."""
     if options.url != "/chat/completions" or not isinstance(options.json_data, dict):
@@ -97,6 +137,10 @@ def guard_request(options, catalog):
             ])
             effort = "none"
             log.warning("Quench interrupted repeated %s across tool rounds", repeat)
+        elif effort == "low" and any(
+            (tool.get("function") or {}).get("name") == "terminal" for tool in body["tools"]
+        ):
+            extra["messages"] = guide_reads(messages)
     target = budget(effort)
     if target is not None and "reasoning_budget" not in body:
         extra["reasoning_budget"] = target

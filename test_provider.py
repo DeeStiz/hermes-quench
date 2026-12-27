@@ -69,6 +69,41 @@ class Tests(unittest.TestCase):
             guards.guard_request(options, lookup)
             self.assertNotIn("tool_choice", options.extra_json or {})
 
+    def test_guided_reads(self):
+        user = {"role": "user", "content": "Inspect"}
+        batch = [{"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]},
+                 {"role": "tool", "tool_call_id": "a", "content": "first"},
+                 {"role": "tool", "tool_call_id": "b", "content": "second"}]
+        history = [user] + batch * 8
+        guided = guards.guide_reads(history)
+        plan = {"role": "system", "content": guards.READ_PLAN}
+        check = {"role": "system", "content": guards.READ_CHECK}
+        self.assertEqual(guided, [plan, *history, check])
+        self.assertEqual(guards.guide_reads(history + batch), guided + batch)
+        self.assertEqual(guards.guide_reads(history + batch * 7 + [user] + batch),
+                         guided + batch * 7 + [user] + batch)
+        self.assertEqual(guards.guide_reads(guided), guided)
+        self.assertEqual(len(history), 25)
+
+    def test_guidance_scope(self):
+        row4 = self.data["test"]._replace(architecture="qwen4")
+        messages = [{"role": "user", "content": "Inspect"}]
+        body = dict(model="test", messages=messages, tools=[{"function": {"name": "terminal"}}])
+        def request(**kwargs):
+            options = SimpleNamespace(url="/chat/completions", json_data=body, extra_json=kwargs)
+            guards.guard_request(options, lambda: {"test": row4})
+            return {**body, **(options.extra_json or {})}
+        guided = request(reasoning_effort="low", tool_choice="auto")
+        self.assertEqual(guided["messages"], guards.guide_reads(messages))
+        self.assertEqual(guided["tools"], body["tools"])
+        self.assertEqual(guided["tool_choice"], "auto")
+        self.assertEqual(guided["reasoning_budget"], 512)
+        self.assertEqual(len(messages), 1)
+        for override in ({"reasoning_effort": "high"}, {"reasoning_effort": "none"},
+                         {"tool_choice": "required"}, {"tool_choice": "none"},
+                         {"tools": []}, {"tools": [{"function": {"name": "other"}}]}):
+            self.assertIs(request(**override)["messages"], messages)
+
     def test_tool_replay(self):
         history = []
         for index, offset in enumerate((1, 2, 3, 4, 1, 2, 3)):
