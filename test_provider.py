@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import tempfile
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
@@ -16,13 +18,15 @@ plugin = importlib.util.module_from_spec(spec)
 menus = SimpleNamespace(explicit_route_efforts=lambda *a: ("legacy",),
                         offered_effort_levels=lambda *a: ("legacy",))
 inventory = SimpleNamespace(_apply_capabilities=lambda rows: None)
-modules = {"providers": registry, "providers.base": Mock(ProviderProfile=Profile),
+modules = {"hermes_constants": SimpleNamespace(get_hermes_home=Mock()),
+           "providers": registry, "providers.base": Mock(ProviderProfile=Profile),
            "agent": SimpleNamespace(reasoning_effort=menus),
            "hermes_cli": SimpleNamespace(inventory=inventory,
                auth_plugin_providers=SimpleNamespace(_profile_row=lambda pp: "other"),
                auth=SimpleNamespace(_api_key_provider=lambda *a: a,
                                     is_provider_explicitly_configured=lambda p: False)), "quench_test": plugin}
-with patch.dict("sys.modules", modules):
+with tempfile.TemporaryDirectory() as home, patch.dict("sys.modules", modules):
+    modules["hermes_constants"].get_hermes_home.return_value = Path(home)
     spec.loader.exec_module(plugin)
     from quench_test import guards
 provider = registry.register_provider.call_args.args[0]
@@ -43,6 +47,14 @@ class Tests(unittest.TestCase):
         plugin._models = {}
         plugin._until = 0
         self.data = plugin.parse([row()])
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.snapshot = Path(temp.name) / "cache" / "quench-chat-models.json"
+        self.enterContext(patch.object(plugin, "_snapshot", self.snapshot, create=True))
+        self.enterContext(patch.object(provider, "fallback_models", (), create=True))
+        writer = SimpleNamespace(atomic_json_write=lambda path, obj, **kw: path.write_text(json.dumps(obj)))
+        paths = SimpleNamespace(mkdir_under_hermes_home=lambda p: p.mkdir(parents=True, exist_ok=True))
+        self.enterContext(patch.dict("sys.modules", {"utils": writer, "hermes_constants": paths}))
 
     def test_tool_loop(self):
         repeated = "same plan " * 30
@@ -251,6 +263,57 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 plugin.catalog(strict=True)
             self.assertEqual(fetch.call_count, 3)
+
+    def test_mobile_picker_cache_miss(self):
+        # Hermes builds this list before scheduling a per-provider cache refresh.
+        def cold_picker(current):
+            return list(provider.fallback_models) or [current]
+
+        rows = [dict(row(), id=f"model-{i}") for i in range(31)]
+        rows.append({"quench": {"lane": "image"}})
+        found = plugin.parse(rows)
+        with patch.object(plugin, "fetch", side_effect=[found, OSError(), self.data]):
+            self.assertEqual(provider.picker_catalog(True), list(found))
+            self.assertEqual(cold_picker("model-1"), list(found))
+            self.assertEqual(plugin.load_fallback(self.snapshot), tuple(found))
+            self.assertEqual(provider.picker_catalog(True), list(found))
+            self.assertEqual(cold_picker("model-1"), list(found))
+            self.assertEqual(provider.picker_catalog(True), ["test"])
+            self.assertEqual(cold_picker("test"), ["test"])
+            self.assertEqual(plugin.load_fallback(self.snapshot), ("test",))
+
+    def test_picker_snapshot_is_scoped_and_validated(self):
+        self.snapshot.parent.mkdir()
+        other = self.snapshot.parent / "other"
+        self.assertEqual(plugin.load_fallback(other), ())
+        for text in ("{", "[]", "null", json.dumps({"url": "https://example.org", "models": ["x"]})):
+            self.snapshot.write_text(text)
+            self.assertEqual(plugin.load_fallback(self.snapshot), ())
+        for invalid in (["x", "x"], ["bad id"], ["x", 5], None, "not a list", ["x" * 257]):
+            self.snapshot.write_text(json.dumps({"url": plugin.URL, "models": invalid}))
+            self.assertEqual(plugin.load_fallback(self.snapshot), ())
+
+    def test_picker_read_only_home(self):
+        with patch("utils.atomic_json_write", side_effect=PermissionError()), \
+                patch.object(plugin, "fetch", return_value=self.data):
+            self.assertEqual(provider.fetch_models(), ["test"])
+        self.assertEqual(provider.fallback_models, ("test",))
+        self.assertFalse(self.snapshot.exists())
+
+    def test_picker_snapshot_retry(self):
+        with patch.object(plugin, "fetch", return_value=self.data):
+            with patch("utils.atomic_json_write", side_effect=OSError("disk full")):
+                plugin.catalog(strict=True)
+            self.assertEqual(provider.fallback_models, ("test",))
+            self.assertFalse(self.snapshot.exists())
+            plugin.catalog(strict=True)
+            self.assertEqual(plugin.load_fallback(self.snapshot), ("test",))
+            with patch("utils.atomic_json_write") as writer:
+                plugin.catalog(force=True)
+                writer.assert_not_called()
+            self.snapshot.unlink()
+            plugin.catalog(force=True)
+            self.assertEqual(plugin.load_fallback(self.snapshot), ("test",))
 
     def test_native_menus(self):
         with patch.dict("sys.modules", modules), patch.object(plugin, "fetch", return_value=self.data):

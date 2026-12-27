@@ -12,7 +12,7 @@ hermes auth add quench
 hermes auth status quench
 ```
 
-Open **Providers → Quench** and select a model in the chat picker. Refresh the picker if the cache is still warming. Restart clients that were running during installation when idle. Your default model stays unchanged.
+Open **Providers → Quench** and select a model in the chat picker. After upgrading, run `hermes auth refresh quench` once to seed the picker. Restart clients that were running during installation when idle. Your default model stays unchanged.
 
 Hermes registers the local server URL in this profile's auth store without selecting a new default or storing any key. Connected means configured. The plugin exposes one native account card. Catalog requests use no proxy, follow no redirects and never load a model. Use only the default loopback endpoint.
 
@@ -44,7 +44,9 @@ Hermes normally starts a summary in the background while tools run. On the same 
 
 ## Catalog updates
 
-The native profile checks the catalog on demand with a 30-second in-memory cache. A failed read keeps the last good result in that process and retries after five seconds. Hermes separately caches model IDs. Run `hermes auth refresh quench` to refresh them immediately. For automatic session-open and hourly idle refresh, enable the optional cache hook once.
+The native profile checks the catalog on demand with a 30-second in-memory cache. A failed read keeps the last good result in that process and retries after five seconds. Hermes separately caches model IDs. When a change to another account invalidates that cache, the first mobile picker request can arrive before discovery finishes. Quench supplies the most recent verified list of local chat IDs through the provider's `fallback_models` field. Hermes still controls which providers the profile can use.
+
+Each profile keeps its own `cache/quench-chat-models.json` with just the local endpoint and model IDs. A successful discovery replaces the list, including removing old IDs. An offline server can leave the last list visible until the next successful check. A read-only home keeps the fallback in memory. Run `hermes auth refresh quench` to refresh immediately. For automatic session-open and hourly idle refresh, enable the optional cache hook once.
 
 ```sh
 cd "${HERMES_HOME:-$HOME/.hermes}/plugins"
