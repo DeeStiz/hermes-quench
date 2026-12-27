@@ -300,6 +300,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(provider.fallback_models, ("test",))
         self.assertFalse(self.snapshot.exists())
 
+    def test_picker_snapshot_retry(self):
+        with patch.object(plugin, "fetch", return_value=self.data):
+            with patch("utils.atomic_json_write", side_effect=OSError("disk full")):
+                plugin.catalog(strict=True)
+            self.assertEqual(provider.fallback_models, ("test",))
+            self.assertFalse(self.snapshot.exists())
+            plugin.catalog(strict=True)
+            self.assertEqual(plugin.load_fallback(self.snapshot), ("test",))
+            with patch("utils.atomic_json_write") as writer:
+                plugin.catalog(force=True)
+                writer.assert_not_called()
+            self.snapshot.unlink()
+            plugin.catalog(force=True)
+            self.assertEqual(plugin.load_fallback(self.snapshot), ("test",))
+
     def test_native_menus(self):
         with patch.dict("sys.modules", modules), patch.object(plugin, "fetch", return_value=self.data):
             for menu in (menus.explicit_route_efforts, menus.offered_effort_levels):

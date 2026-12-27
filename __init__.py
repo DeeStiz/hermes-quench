@@ -79,10 +79,13 @@ def load_fallback(path):
 def publish_fallback(models):
     # Hermes reads fallback_models before its background catalog refresh finishes.
     # Publish a whole tuple so readers never see an empty or partially updated list.
-    ids = tuple(models)
-    if _provider is None or _provider.fallback_models == ids:
+    if _provider is None:
         return
+    ids = tuple(models)
     _provider.fallback_models = ids
+    # A previous write may have failed, or another process may have changed the file.
+    if load_fallback(_snapshot) == ids:
+        return
     try:
         from hermes_constants import mkdir_under_hermes_home
         from utils import atomic_json_write
