@@ -24,6 +24,7 @@ modules = {"providers": registry, "providers.base": Mock(ProviderProfile=Profile
                                     is_provider_explicitly_configured=lambda p: False)), "quench_test": plugin}
 with patch.dict("sys.modules", modules):
     spec.loader.exec_module(plugin)
+    from quench_test import guards
 provider = registry.register_provider.call_args.args[0]
 
 
@@ -42,6 +43,83 @@ class Tests(unittest.TestCase):
         plugin._models = {}
         plugin._until = 0
         self.data = plugin.parse([row()])
+
+    def test_tool_loop(self):
+        repeated = "same plan " * 30
+        for key in ("content", "reasoning", "reasoning_content"):
+            messages = [{"role": "user", "content": "Investigate"}]
+            for i in range(2):
+                messages.extend([{"role": "assistant", key: repeated, "tool_calls": [{"id": str(i)}]},
+                                 {"role": "tool", "content": str(i)}])
+            self.assertIsNone(guards.repeated_block(messages[:-2]))
+            self.assertIsNone(guards.repeated_block(messages + [{"role": "user"}]))
+            self.assertIsNone(guards.repeated_block([dict(m, **{key: "OK"}) for m in messages]))
+            body = dict(model="test", messages=messages, tools=[{}],
+                        reasoning_effort="none" if key == "content" else "low")
+            row4 = self.data["test"]._replace(architecture="qwen4")
+            options = SimpleNamespace(url="/chat/completions", json_data=body, extra_json=None)
+            lookup = lambda: {"test": row4}
+            guards.guard_request(options, lookup)
+            self.assertEqual(options.extra_json["tool_choice"], "none")
+            self.assertEqual(options.extra_json["reasoning_effort"], "none")
+            self.assertEqual(options.extra_json["messages"][:-1], messages)
+            self.assertEqual(len(messages), 5)
+            body["tool_choice"] = "required"
+            options.extra_json = None
+            guards.guard_request(options, lookup)
+            self.assertNotIn("tool_choice", options.extra_json or {})
+
+    def test_tool_replay(self):
+        history = []
+        for index, offset in enumerate((1, 2, 3, 4, 1, 2, 3)):
+            call = {"id": str(index), "function": {"name": "read", "arguments": str(offset)}}
+            history += [{"role": "assistant", "tool_calls": [call]},
+                        {"role": "tool", "tool_call_id": str(index), "content": str(offset)}]
+        self.assertEqual(guards.repeated_block(history), "tool sequence")
+        self.assertIsNone(guards.repeated_block(history[:-2]))
+        history[-1]["content"] = "updated"
+        self.assertIsNone(guards.repeated_block(history))
+        for msg in history:
+            if msg["role"] == "assistant":
+                msg["tool_calls"][0]["function"]["arguments"] = "poll"
+        history[-1]["content"] = "3"
+        self.assertIsNone(guards.repeated_block(history))
+
+    def test_budgets(self):
+        options = SimpleNamespace(url="/chat/completions", json_data={"model": "test"}, extra_json=None)
+        guards.guard_request(options, lambda: self.data)
+        self.assertIsNone(options.extra_json)
+        self.data["test"] = self.data["test"]._replace(architecture="qwen4")
+        with patch.dict("os.environ", {"QUENCH_REASONING_BUDGET_LOW": "128"}):
+            guards.guard_request(options, lambda: self.data)
+            self.assertEqual(options.extra_json, {"reasoning_budget": 128})
+            options.extra_json = {"reasoning_budget": 72, "other": 1}
+            guards.guard_request(options, lambda: self.data)
+            self.assertEqual(options.extra_json, {"reasoning_budget": 72, "other": 1})
+        for value, expected in (("0", 512), ("131201", 512), ("bad", 512), ("unlimited", "unlimited")):
+            with patch.dict("os.environ", {"QUENCH_REASONING_BUDGET_LOW": value}):
+                self.assertEqual(guards.budget("low"), expected)
+        self.assertIsNone(guards.budget("none"))
+
+    def test_compression(self):
+        prepared = SimpleNamespace(maybe_prepare=lambda *a, **kw: "started")
+        aux = SimpleNamespace(_build_call_kwargs=lambda *a, **kw: {"model": "test"})
+        route = {"provider": "auto"}
+        agent = SimpleNamespace(provider="quench", base_url=plugin.URL)
+        task = SimpleNamespace(_get_auxiliary_task_config=lambda task: route)
+        modules["agent"].prepared_compaction = prepared
+        modules["agent"].auxiliary_client = aux
+        self.data["test"] = self.data["test"]._replace(efforts=("none", "low"))
+        with patch.dict("sys.modules", {**modules, "agent.auxiliary_task_config": task}), \
+                patch.object(plugin, "fetch", return_value=self.data):
+            guards.install_compression()
+            guards.install_compression()
+            self.assertIsNone(prepared.maybe_prepare(agent, [], origin="tool-batch"))
+            route["provider"] = "other"
+            self.assertEqual(prepared.maybe_prepare(agent, [], origin="tool-batch"), "started")
+            self.assertEqual(aux._build_call_kwargs("quench", task="compression")["reasoning_effort"], "none")
+            self.assertNotIn("reasoning_effort", aux._build_call_kwargs("quench", task="title_generation"))
+            self.assertNotIn("reasoning_effort", aux._build_call_kwargs("other", task="compression"))
 
     def test_filter(self):
         self.assertEqual(plugin.parse([row(), {"quench": {"lane": "image"}}]), self.data)

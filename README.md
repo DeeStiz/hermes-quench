@@ -30,6 +30,14 @@ Back up the profile's config.yaml and .env. If you have a custom Quench route, c
 
 The native profile accepts the old `custom:quench` spelling so saved sessions can resume without editing history. A configured endpoint can still shadow native routing. Setup refuses a remaining `providers.quench` entry.
 
+## Tool loops and context compression
+
+On Qwen4 each request has a reasoning token target. Low uses 512, High 2048 and XHigh 8192. None disables thinking. To change a target, set `QUENCH_REASONING_BUDGET_LOW`, `QUENCH_REASONING_BUDGET_HIGH` or `QUENCH_REASONING_BUDGET_XHIGH` in the Hermes process environment to an integer from 1 through 131200 or `unlimited`. An explicit request budget takes precedence. Quench can finish a verification block before closing reasoning, so the token count can exceed the target slightly. The normal completion limit still applies to the whole reply.
+
+If two assistant tool rounds since the last user message have the same reasoning (at least 256 characters) or visible progress text (at least 80 characters), the next automatic Qwen4 request asks for a final answer from the available results with thinking and tools off. Only whitespace is normalized. Tool arguments and results can differ. This can cut an investigation short if it repeats a long status update. The same guard catches a replay of three distinct single-tool calls in the same order with identical results. The original transcript stays intact. A new user message starts a fresh check. An explicit required or named tool choice is preserved.
+
+Hermes normally starts a summary in the background while tools run. On the same Quench server that can queue the next chat request behind the summary. For Quench sessions using automatic, main or Quench compression, the plugin skips speculative summaries. Hermes still compresses inline when needed and can pause the conversation then. Quench summaries request thinking off when supported. An explicitly separate compression provider keeps its own behavior. No new external route is configured.
+
 ## Catalog updates
 
 The native profile checks the catalog on demand with a 30-second in-memory cache. A failed read keeps the last good result in that process and retries after five seconds. Hermes separately caches model IDs. Run `hermes auth refresh quench` to refresh them immediately. For automatic session-open and hourly idle refresh, enable the optional cache hook once.
