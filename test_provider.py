@@ -143,7 +143,8 @@ class Tests(unittest.TestCase):
 
     def test_compression(self):
         prepared = SimpleNamespace(maybe_prepare=lambda *a, **kw: "started")
-        aux = SimpleNamespace(_build_call_kwargs=lambda *a, **kw: {"model": "test"})
+        transcript = [{"role": "system", "content": "Summarize"}, {"role": "user", "content": "Tool history"}]
+        aux = SimpleNamespace(_build_call_kwargs=lambda *a, **kw: {"model": "test", "messages": transcript})
         route = {"provider": "auto"}
         agent = SimpleNamespace(provider="quench", base_url=plugin.URL)
         task = SimpleNamespace(_get_auxiliary_task_config=lambda task: route)
@@ -167,6 +168,16 @@ class Tests(unittest.TestCase):
             route["provider"] = "other"
             self.assertEqual(prepared.maybe_prepare(agent, [], origin="tool-batch"), "started")
             self.assertEqual(aux._build_call_kwargs("quench", task="compression")["reasoning_effort"], "none")
+            self.assertNotIn("tool_choice", aux._build_call_kwargs("quench", task="compression"))
+            self.data["test"] = self.data["test"]._replace(architecture="qwen4")
+            summary = aux._build_call_kwargs("quench", task="compression")
+            self.assertEqual(summary["tool_choice"], "none")
+            self.assertEqual(summary["messages"][:-1], transcript)
+            self.assertEqual(summary["messages"][-1]["role"], "system")
+            self.assertEqual(len(transcript), 2)
+            for route_name, kind in (("other", "compression"), ("quench", "title_generation")):
+                self.assertEqual(aux._build_call_kwargs(route_name, task=kind),
+                                 {"model": "test", "messages": transcript})
             self.assertNotIn("reasoning_effort", aux._build_call_kwargs("quench", task="title_generation"))
             self.assertNotIn("reasoning_effort", aux._build_call_kwargs("other", task="compression"))
 

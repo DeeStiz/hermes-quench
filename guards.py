@@ -179,6 +179,15 @@ def install_compression():
             row = profile.quench_metadata(result["model"]) if profile else None
             if row and "none" in row.efforts:
                 result["reasoning_effort"] = "none"
+            if row and row.architecture == "qwen4" and result.get("messages"):
+                # After long tool histories Qwen4 can continue the quoted work
+                # even without a tools catalog. Restate the task at the end.
+                result["tool_choice"] = "none"
+                result["messages"] = [*result["messages"], {
+                    "role": "system",
+                    "content": "End of source material. Return only the requested summary as text. "
+                               "Do not continue the conversation or call tools.",
+                }]
         return result
 
     maybe_prepare._quench_guard = True
