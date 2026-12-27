@@ -15,6 +15,7 @@ class Model(NamedTuple):
     efforts: tuple
     default: str | None
     reasoning: bool
+    architecture: str = ""
 
 
 def parse(rows):
@@ -35,7 +36,7 @@ def parse(rows):
                 or t["can_disable"] is not ("none" in levels)):
             raise ValueError("Invalid Quench metadata")
         found[name] = Model(length, tuple(v for v in LEVELS if v in levels),
-                            default, kind != "never")
+                            default, kind != "never", info.get("architecture", ""))
     if not found:
         raise ValueError("Empty Quench chat catalog")
     return found
@@ -163,8 +164,14 @@ if __package__:
 
         def create_client(self, **kwargs):
             from openai import OpenAI
+            from .guards import guard_request, install_compression
 
             class LocalClient(OpenAI):
+                def _prepare_options(self, options):
+                    options = super()._prepare_options(options)
+                    guard_request(options, catalog)
+                    return options
+
                 def _validate_headers(self, headers, custom_headers):
                     # A keyless request is valid only on the local route.
                     if any(k.lower() == "authorization" for k in headers):
@@ -172,6 +179,7 @@ if __package__:
 
             if str(kwargs.get("base_url") or URL).rstrip("/") != URL:
                 raise ValueError("Only the local Quench endpoint is supported")
+            install_compression()
             kwargs.update(api_key="", base_url=URL, _enforce_credentials=False)
             return LocalClient(**kwargs)
 
