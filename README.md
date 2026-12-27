@@ -32,11 +32,13 @@ The native profile accepts the old `custom:quench` spelling so saved sessions ca
 
 ## Tool loops and context compression
 
+On Low in the Hermes GUI, a silent tool run shows its activity, requested tool count and elapsed time at the first tool batch after 15 seconds. Further updates appear at tool boundaries at least 45 seconds apart. Assistant commentary resets the wait. A single long model request or tool can take longer. Updates use the interim chat display and stay out of the saved conversation and model input. Disabling interim messages also disables these updates.
+
 On Qwen4 each request has a reasoning token target. Low uses 512, High 2048 and XHigh 8192. None disables thinking. To change a target, set `QUENCH_REASONING_BUDGET_LOW`, `QUENCH_REASONING_BUDGET_HIGH` or `QUENCH_REASONING_BUDGET_XHIGH` in the Hermes process environment to an integer from 1 through 131200 or `unlimited`. An explicit request budget takes precedence. Quench can finish a verification block before closing reasoning, so the token count can exceed the target slightly. The normal completion limit still applies to the whole reply.
 
 If two assistant tool rounds since the last user message have the same reasoning (at least 256 characters) or visible progress text (at least 80 characters), the next automatic Qwen4 request asks for a final answer from the available results with thinking and tools off. Only whitespace is normalized. Tool arguments and results can differ. This can cut an investigation short if it repeats a long status update. The same guard catches a replay of three distinct single-tool calls in the same order with identical results. The original transcript stays intact. A new user message starts a fresh check. An explicit required or named tool choice is preserved.
 
-Hermes normally starts a summary in the background while tools run. On the same Quench server that can queue the next chat request behind the summary. For Quench sessions using automatic, main or Quench compression, the plugin skips speculative summaries. Hermes still compresses inline when needed and can pause the conversation then. Quench summaries request thinking off when supported. An explicitly separate compression provider keeps its own behavior. No new external route is configured.
+Hermes normally starts a summary in the background while tools run. On the same Quench server that can queue the next chat request behind the summary. For Quench sessions using automatic, main or Quench compression, the plugin skips speculative summaries. Hermes still compresses inline when needed and can pause the conversation then. Quench summaries request thinking off when supported. For Qwen4 they also disable tool selection and end with a reminder to summarize the supplied history as text. An explicitly separate compression provider keeps its own behavior. No new external route is configured.
 
 ## Catalog updates
 

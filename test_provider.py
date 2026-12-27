@@ -101,9 +101,50 @@ class Tests(unittest.TestCase):
                 self.assertEqual(guards.budget("low"), expected)
         self.assertIsNone(guards.budget("none"))
 
+    def test_gui_progress(self):
+        send = Mock()
+        agent = SimpleNamespace(platform="desktop", reasoning_config={"effort": "low"},
+                                interim_assistant_callback=send, _current_turn_id="a",
+                                _inflight_turn_started=100)
+        message = {"role": "assistant", "content": "", "reasoning_content": "private",
+                   "tool_calls": [{"function": {"name": "terminal", "arguments": "private"}}]}
+        with patch.object(guards.time, "time") as clock:
+            for moment in (102, 114, 115, 122, 159):
+                clock.return_value = moment
+                guards.low_progress(agent, [message])
+            send.assert_called_once_with("Running shell commands · 3 tool calls requested in 15s",
+                                         already_streamed=False)
+            clock.return_value = 160
+            guards.low_progress(agent, [message])
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("6 tool calls", send.call_args.args[0])
+            clock.return_value = 205
+            guards.low_progress(agent, [dict(message, content="Here is what I found")])
+            clock.return_value = 206
+            guards.low_progress(agent, [message])
+            self.assertEqual(send.call_count, 2)
+            agent._current_turn_id = "b"
+            agent._inflight_turn_started = 320
+            clock.return_value = 335
+            guards.low_progress(agent, [dict(message, tool_calls=[{"function": {"name": "private"}}])])
+            self.assertEqual(send.call_args.args[0], "Using tools · 1 tool call requested in 15s")
+        self.assertEqual(message["content"], "")
+
+    def test_progress_scope(self):
+        send = Mock()
+        agent = dict(platform="desktop", reasoning_config={"effort": "low"},
+                     interim_assistant_callback=send, _current_turn_id="turn", _inflight_turn_started=1)
+        for override in ({"platform": "cli"}, {"reasoning_config": {"effort": "high"}},
+                         {"reasoning_config": {"effort": "low", "enabled": False}},
+                         {"interim_assistant_callback": None}, {"_current_turn_id": None}):
+            guards.low_progress(SimpleNamespace(**{**agent, **override}),
+                                [{"role": "assistant", "tool_calls": [{}]}])
+        send.assert_not_called()
+
     def test_compression(self):
         prepared = SimpleNamespace(maybe_prepare=lambda *a, **kw: "started")
-        aux = SimpleNamespace(_build_call_kwargs=lambda *a, **kw: {"model": "test"})
+        transcript = [{"role": "system", "content": "Summarize"}, {"role": "user", "content": "Tool history"}]
+        aux = SimpleNamespace(_build_call_kwargs=lambda *a, **kw: {"model": "test", "messages": transcript})
         route = {"provider": "auto"}
         agent = SimpleNamespace(provider="quench", base_url=plugin.URL)
         task = SimpleNamespace(_get_auxiliary_task_config=lambda task: route)
@@ -115,9 +156,28 @@ class Tests(unittest.TestCase):
             guards.install_compression()
             guards.install_compression()
             self.assertIsNone(prepared.maybe_prepare(agent, [], origin="tool-batch"))
+            agent.platform = "desktop"
+            agent.reasoning_config = {"effort": "low"}
+            agent._current_turn_id = "a"
+            agent._inflight_turn_started = 1
+            agent.interim_assistant_callback = Mock(side_effect=RuntimeError("disconnected"))
+            messages = [{"role": "assistant", "tool_calls": [{}]}]
+            self.assertIsNone(prepared.maybe_prepare(agent, messages, origin="tool-batch"))
+            agent.interim_assistant_callback.assert_called_once()
+            self.assertEqual(messages, [{"role": "assistant", "tool_calls": [{}]}])
             route["provider"] = "other"
             self.assertEqual(prepared.maybe_prepare(agent, [], origin="tool-batch"), "started")
             self.assertEqual(aux._build_call_kwargs("quench", task="compression")["reasoning_effort"], "none")
+            self.assertNotIn("tool_choice", aux._build_call_kwargs("quench", task="compression"))
+            self.data["test"] = self.data["test"]._replace(architecture="qwen4")
+            summary = aux._build_call_kwargs("quench", task="compression")
+            self.assertEqual(summary["tool_choice"], "none")
+            self.assertEqual(summary["messages"][:-1], transcript)
+            self.assertEqual(summary["messages"][-1]["role"], "system")
+            self.assertEqual(len(transcript), 2)
+            for route_name, kind in (("other", "compression"), ("quench", "title_generation")):
+                self.assertEqual(aux._build_call_kwargs(route_name, task=kind),
+                                 {"model": "test", "messages": transcript})
             self.assertNotIn("reasoning_effort", aux._build_call_kwargs("quench", task="title_generation"))
             self.assertNotIn("reasoning_effort", aux._build_call_kwargs("other", task="compression"))
 

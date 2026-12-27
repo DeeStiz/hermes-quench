@@ -1,6 +1,7 @@
 """Bound Quench tool rounds without changing the stored Hermes transcript."""
 import logging
 import os
+import time
 from functools import wraps
 
 log = logging.getLogger(__name__)
@@ -105,6 +106,45 @@ def guard_request(options, catalog):
                  "explicit" if "reasoning_budget" in body else target)
 
 
+def low_progress(agent, messages):
+    """Report tool activity to the GUI only. Never append to model history."""
+    send = getattr(agent, "interim_assistant_callback", None)
+    turn = getattr(agent, "_current_turn_id", None)
+    config = getattr(agent, "reasoning_config", None) or {}
+    if (not send or not turn or getattr(agent, "platform", None) != "desktop"
+            or config.get("effort") != "low" or config.get("enabled") is False):
+        return
+
+    # maybe_prepare runs after interim commentary and before tool execution.
+    # Count requests, not successes. The message list can shrink on compaction.
+    message = messages[-1] if messages else {}
+    calls = message.get("tool_calls")
+    if message.get("role") != "assistant" or not calls:
+        return
+    now = time.time()
+    previous, count, due = getattr(agent, "_quench_progress", (None, 0, 0))
+    start = agent._inflight_turn_started
+    if turn != previous:
+        count, due = 0, start + 15
+    count += len(calls)
+    if message.get("content"):
+        due = now + 45
+    report = now >= due
+    agent._quench_progress = (turn, count, now + 45 if report else due)
+    if report:
+        # Never echo arbitrary tool names, arguments, paths or results.
+        names = {(call.get("function") or {}).get("name") for call in calls}
+        activity = {
+            "terminal": "Running shell commands",
+            "read_file": "Reading files",
+            "search_files": "Searching files",
+            "execute_code": "Running code",
+        }.get(next(iter(names))) if len(names) == 1 else None
+        label = "tool call" if count == 1 else "tool calls"
+        send(f"{activity or 'Using tools'} · {count} {label} requested in {int(now - start)}s",
+             already_streamed=False)
+
+
 def install_compression():
     """Hermes a6a705983d has no provider hook for speculative summaries."""
     from agent import auxiliary_client, prepared_compaction
@@ -118,6 +158,11 @@ def install_compression():
     @wraps(prepare)
     def maybe_prepare(agent, messages, *, origin):
         if _profile(getattr(agent, "provider", None), getattr(agent, "base_url", None)):
+            if origin == "tool-batch":
+                try:
+                    low_progress(agent, messages)
+                except Exception:
+                    log.debug("Quench progress unavailable", exc_info=True)
             route = _get_auxiliary_task_config("compression")
             if (route.get("provider") or "auto").lower() in ("auto", "main", "quench", "custom:quench"):
                 return None
@@ -134,6 +179,15 @@ def install_compression():
             row = profile.quench_metadata(result["model"]) if profile else None
             if row and "none" in row.efforts:
                 result["reasoning_effort"] = "none"
+            if row and row.architecture == "qwen4" and result.get("messages"):
+                # After long tool histories Qwen4 can continue the quoted work
+                # even without a tools catalog. Restate the task at the end.
+                result["tool_choice"] = "none"
+                result["messages"] = [*result["messages"], {
+                    "role": "system",
+                    "content": "End of source material. Return only the requested summary as text. "
+                               "Do not continue the conversation or call tools.",
+                }]
         return result
 
     maybe_prepare._quench_guard = True
